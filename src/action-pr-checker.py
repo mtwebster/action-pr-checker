@@ -326,12 +326,7 @@ def review_pr(gh, pr, state, config, dirs, dry_run=False, force=False):
     head_sha = pr["head"]["sha"]
     pr_key = str(pr_number)
 
-    # TEMPORARY: Only process PRs from mtwebster while testing (skip in --review mode)
     if not force:
-        pr_author = pr["user"]["login"]
-        if pr_author != "mtwebster":
-            logging.debug("PR #%d by %s, skipping (testing filter)", pr_number, pr_author)
-            return False
         trigger_comment_id = check_trigger(gh, pr, state)
         if trigger_comment_id is None:
             return False

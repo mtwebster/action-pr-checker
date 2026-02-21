@@ -94,30 +94,32 @@ These run on EVERY right-click, blocking the UI:
 | Simple externals (`dirname`, `basename`, `stat`) | ~5ms | OK |
 | Text processing (`grep`, `sed`, `awk`) | ~8ms | Marginal |
 | `which`/`command -v` | ~5ms | Use Dependencies instead |
-| Python interpreter startup | ~40ms | UNACCEPTABLE |
-| Perl interpreter startup | ~20ms | BAD |
-| Ruby interpreter startup | ~50ms | UNACCEPTABLE |
-| Node.js interpreter startup | ~30ms | UNACCEPTABLE |
-| `find`, `du` (directory traversal) | ~50ms+ | UNACCEPTABLE |
-| Network (`curl`, `wget`) | unbounded | NEVER |
+| Python interpreter startup | ~40ms | Warn - significant overhead |
+| Perl interpreter startup | ~20ms | Warn - noticeable overhead |
+| Ruby interpreter startup | ~50ms | Warn - significant overhead |
+| Node.js interpreter startup | ~30ms | Warn - significant overhead |
+| `find`, `du` (directory traversal) | ~50ms+ | Warn - unbounded |
+| Network (`curl`, `wget`) | unbounded | BLOCKER - never acceptable |
 | Per pipe (`\|`) | +2ms | Adds up |
 | Per subshell `$(...)` | +3ms | Adds up |
 
-**Threshold**: >15ms is perceptible lag, >50ms is unacceptable.
+**Threshold**: >15ms is perceptible lag, >50ms is a serious concern.
 
-A condition like `exec python3 -c "import os; ..."` costs ~40ms MINIMUM just for interpreter startup, multiplied by number of selected files and number of actions with conditions. With 10 actions each running a Python condition, that's 400ms of UI freeze on every right-click.
+Using scripts or external commands in Conditions IS valid — for example, Warpinator uses `Conditions=exec <warpinator-send-check>;` to run a compiled binary that checks if the service is running. The key concern is HOW LONG the condition takes, not whether it exists. A fast compiled binary or simple shell check is fine. A Python/Perl/Ruby script pays interpreter startup cost (~20-50ms) on every right-click, which adds up when users have multiple actions installed.
+
+**When reviewing condition scripts**: warn about the performance impact and explain the cost, but do NOT call it a blocker unless the script itself has obvious problems (network calls, unbounded operations, sleeping, etc). Frame it as a strong recommendation to keep conditions fast, not a hard requirement.
 
 ## Key Review Concerns
 
-### Performance (HIGHEST PRIORITY)
+### Performance (HIGH PRIORITY)
 
 Flag these in Conditions fields and condition scripts:
-- **Python/Perl/Ruby/Node scripts as condition checks** — interpreter startup alone exceeds threshold
+- **Python/Perl/Ruby/Node scripts as condition checks** — warn about interpreter startup cost (~20-50ms per invocation), recommend native alternatives where possible
 - **`grep`, `sed`, `awk` in conditions** — each adds ~8ms, compounds with pipes
 - **`which`/`command -v` in conditions** — should use the Dependencies field instead (zero-cost at load time)
 - **Pipes and subshells in conditions** — each adds overhead, compounds quickly
-- **`find`, `du`, `ls -R`** — directory traversal is unbounded
-- **Any network I/O** — completely unacceptable in conditions
+- **`find`, `du`, `ls -R`** — directory traversal is unbounded, warn strongly
+- **Any network I/O in conditions** — this IS a blocker, never acceptable
 
 Do NOT flag performance issues in `Exec` commands — those only run when the user explicitly clicks the action.
 
