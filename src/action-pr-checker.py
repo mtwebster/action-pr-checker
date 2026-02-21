@@ -118,6 +118,30 @@ class GitHubAPI:
     def edit_comment(self, comment_id, body):
         self._request("PATCH", f"/issues/comments/{comment_id}", json={"body": body})
 
+    def get_comment_node_id(self, comment_id):
+        data = self._request("GET", f"/issues/comments/{comment_id}")
+        return data["node_id"]
+
+    def minimize_comment(self, comment_id):
+        node_id = self.get_comment_node_id(comment_id)
+        query = """
+            mutation($id: ID!) {
+                minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) {
+                    minimizedComment {
+                        isMinimized
+                    }
+                }
+            }
+        """
+        url = "https://api.github.com/graphql"
+        resp = self.session.post(url, json={"query": query, "variables": {"id": node_id}})
+        resp.raise_for_status()
+        data = resp.json()
+        if "errors" in data:
+            logging.error("GraphQL minimize_comment errors: %s", data["errors"])
+            raise RuntimeError(f"GraphQL error: {data['errors']}")
+        logging.info("minimize_comment result: %s", data.get("data"))
+
     def get_pr_comments(self, pr_number, since=None):
         endpoint = f"/issues/{pr_number}/comments?per_page=100"
         if since:
@@ -210,20 +234,16 @@ def run_claude_review(pr, checkout_dir, config, data_dir):
         f"last updated {timestamp}*\n"
     )
 
-def post_or_edit_comment(gh, pr_number, body, state):
+def post_review_comment(gh, pr_number, body, state):
     pr_key = str(pr_number)
     existing_comment_id = state.get(pr_key, {}).get("comment_id")
 
     if existing_comment_id:
         try:
-            gh.edit_comment(existing_comment_id, body)
-            logging.info("Updated comment %d on PR #%d", existing_comment_id, pr_number)
-            return existing_comment_id
-        except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code == 404:
-                logging.warning("Comment %d not found, creating new one", existing_comment_id)
-            else:
-                raise
+            gh.minimize_comment(existing_comment_id)
+            logging.info("Minimized old comment %d on PR #%d", existing_comment_id, pr_number)
+        except Exception:
+            logging.warning("Failed to minimize comment %d on PR #%d", existing_comment_id, pr_number)
 
     comment_id = gh.post_comment(pr_number, body)
     logging.info("Posted new comment %d on PR #%d", comment_id, pr_number)
@@ -353,7 +373,7 @@ def review_pr(gh, pr, state, config, dirs, dry_run=False, force=False):
         print(review_text)
         return True
 
-    comment_id = post_or_edit_comment(gh, pr_number, review_text, state)
+    comment_id = post_review_comment(gh, pr_number, review_text, state)
     update_state(state, pr_number, head_sha, comment_id)
     save_state(dirs["state"], state)
     return True
