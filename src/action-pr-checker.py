@@ -285,14 +285,16 @@ def check_trigger(gh, pr, state):
         logging.info("PR #%d: new commits since last review (%s -> %s)", pr_number, pr_state["last_sha"][:7], head_sha[:7])
         return -1  # sentinel: triggered by new commits, no comment to react to
 
-    # Never reviewed — look for a /review-action comment to start
-    since = pr_state.get("last_comment_check")
-    comments = gh.get_pr_comments(pr_number, since=since)
-
-    state.setdefault(pr_key, {})["last_comment_check"] = datetime.now(timezone.utc).isoformat()
+    # Never reviewed — look for a /review-action comment to start.
+    # Don't use 'since' filter here: we need to find trigger comments
+    # that were posted before the daemon started watching this PR.
+    comments = gh.get_pr_comments(pr_number)
+    logging.info("PR #%d: checking for trigger (never reviewed, %d comments)",
+                 pr_number, len(comments))
 
     for comment in comments:
         body = comment.get("body", "").strip()
+        logging.info("PR #%d: comment by %s: %s", pr_number, comment["user"]["login"], body[:80])
         if body.startswith(TRIGGER_COMMAND):
             logging.info("PR #%d: /review-action comment found, triggering first review", pr_number)
             return comment["id"]
@@ -388,12 +390,33 @@ def show_status(dirs):
         reviewed = info.get("last_reviewed", "?")
         print(f"#{pr_key:>5}  {sha:>9}  {cid:>12}  {reviewed}")
 
+def seed_state(gh, dirs):
+    state = load_state(dirs["state"])
+    open_prs = gh.list_open_prs()
+    now = datetime.now(timezone.utc).isoformat()
+    seeded = 0
+
+    for pr in open_prs:
+        pr_key = str(pr["number"])
+        if pr_key in state:
+            continue
+        state[pr_key] = {
+            "last_sha": pr["head"]["sha"],
+            "last_comment_check": now,
+        }
+        seeded += 1
+        logging.info("Seeded PR #%s (%s)", pr_key, pr["head"]["sha"][:7])
+
+    save_state(dirs["state"], state)
+    logging.info("Seeded %d PRs (%d already tracked)", seeded, len(open_prs) - seeded)
+
 def main():
     parser = argparse.ArgumentParser(description="Nemo Actions PR Review Daemon")
     parser.add_argument("--once", action="store_true", help="Single poll cycle, then exit")
     parser.add_argument("--review", type=int, metavar="PR", help="Review a specific PR number")
     parser.add_argument("--dry-run", action="store_true", help="Print review to stdout instead of posting")
     parser.add_argument("--status", action="store_true", help="Show tracked PR state")
+    parser.add_argument("--seed", action="store_true", help="Seed state with all open PRs (so only future changes trigger reviews)")
     args = parser.parse_args()
 
     dirs = get_dirs()
@@ -406,6 +429,10 @@ def main():
     config = load_config(dirs)
     gh = GitHubAPI(config["github_token"], config["repo"])
     state = load_state(dirs["state"])
+
+    if args.seed:
+        seed_state(gh, dirs)
+        return
 
     if args.review:
         pr_data = gh._request("GET", f"/pulls/{args.review}")
