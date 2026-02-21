@@ -1,0 +1,11 @@
+[Unit]
+Description=Nemo Actions PR Review Daemon
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 @bindir@/action-pr-checker
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
