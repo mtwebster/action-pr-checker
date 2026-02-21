@@ -118,6 +118,16 @@ class GitHubAPI:
     def edit_comment(self, comment_id, body):
         self._request("PATCH", f"/issues/comments/{comment_id}", json={"body": body})
 
+    def get_pr_comments(self, pr_number, since=None):
+        endpoint = f"/issues/{pr_number}/comments?per_page=100"
+        if since:
+            endpoint += f"&since={since}"
+        return self._request("GET", endpoint)
+
+    def add_reaction(self, comment_id, reaction):
+        self._request("POST", f"/issues/comments/{comment_id}/reactions",
+                       json={"content": reaction})
+
 def extract_action_uuids(changed_files):
     uuids = set()
     for f in changed_files:
@@ -127,19 +137,21 @@ def extract_action_uuids(changed_files):
             uuids.add(parts[0])
     return uuids
 
-def sparse_checkout(repo, pr_number, uuids):
+def sparse_checkout(repo, pr_number, base_branch, uuids):
     tmpdir = tempfile.mkdtemp(prefix="nemo-review-")
+    git = lambda *args: subprocess.run(["git", "-C", tmpdir] + list(args), check=True, capture_output=True)
     try:
         git_url = f"https://github.com/{repo}.git"
         subprocess.run(["git", "init", tmpdir], check=True, capture_output=True)
-        subprocess.run(["git", "-C", tmpdir, "remote", "add", "origin", git_url], check=True, capture_output=True)
-        subprocess.run(["git", "-C", tmpdir, "sparse-checkout", "init"], check=True, capture_output=True)
-        subprocess.run(["git", "-C", tmpdir, "sparse-checkout", "set"] + list(uuids), check=True, capture_output=True)
-        subprocess.run(
-            ["git", "-C", tmpdir, "fetch", "origin", f"pull/{pr_number}/head:pr-review", "--depth=1"],
-            check=True, capture_output=True,
-        )
-        subprocess.run(["git", "-C", tmpdir, "checkout", "pr-review"], check=True, capture_output=True)
+        git("remote", "add", "origin", git_url)
+        git("sparse-checkout", "init")
+        git("sparse-checkout", "set", *uuids)
+        # Fetch both the PR head and the base branch so git diff works
+        git("fetch", "origin",
+            f"pull/{pr_number}/head:pr-review",
+            f"{base_branch}:base",
+            "--depth=1")
+        git("checkout", "pr-review")
         return tmpdir
     except subprocess.CalledProcessError as e:
         logging.error("Sparse checkout failed for PR #%d: %s", pr_number, e.stderr.decode() if e.stderr else str(e))
@@ -155,7 +167,7 @@ def run_claude_review(pr, checkout_dir, config, data_dir):
     context = context_file.read_text()
 
     prompt = (
-        f"/review-pr\n\n"
+        f"/pr-review-toolkit:review-pr\n\n"
         f"This is PR #{pr['number']}: \"{pr['title']}\" by @{pr['user']['login']}\n"
         f"Repository: {config['repo']}\n"
     )
@@ -219,10 +231,13 @@ def post_or_edit_comment(gh, pr_number, body, state):
 
 def update_state(state, pr_number, head_sha, comment_id):
     pr_key = str(pr_number)
+    now = datetime.now(timezone.utc).isoformat()
+    existing = state.get(pr_key, {})
     state[pr_key] = {
         "last_sha": head_sha,
         "comment_id": comment_id,
-        "last_reviewed": datetime.now(timezone.utc).isoformat(),
+        "last_reviewed": now,
+        "last_comment_check": existing.get("last_comment_check", now),
     }
 
 def prune_closed_prs(state, open_prs):
@@ -232,20 +247,78 @@ def prune_closed_prs(state, open_prs):
         logging.info("Pruning state for closed PR #%s", k)
         del state[k]
 
-def review_pr(gh, pr, state, config, dirs, dry_run=False):
+TRIGGER_COMMAND = "/review-action"
+
+def check_trigger(gh, pr, state):
+    """Check if a review should be triggered for this PR.
+
+    A review is triggered when:
+    1. A /review-action comment is found that we haven't processed yet, OR
+    2. New commits were pushed after a previous review (re-review).
+
+    Returns the trigger comment ID (for reaction) or None.
+    """
+    pr_number = pr["number"]
+    pr_key = str(pr_number)
+    head_sha = pr["head"]["sha"]
+    pr_state = state.get(pr_key, {})
+
+    # If we've already reviewed this exact SHA, nothing to do
+    if pr_state.get("last_sha") == head_sha and not pr_state.get("pending_rereview"):
+        # Still check for new /review-action comments
+        since = pr_state.get("last_comment_check")
+        comments = gh.get_pr_comments(pr_number, since=since)
+
+        # Update the comment check timestamp regardless
+        state.setdefault(pr_key, {})["last_comment_check"] = datetime.now(timezone.utc).isoformat()
+
+        for comment in comments:
+            body = comment.get("body", "").strip()
+            if body.startswith(TRIGGER_COMMAND):
+                logging.info("PR #%d: /review-action comment found (same SHA, forcing re-review)", pr_number)
+                return comment["id"]
+
+        return None
+
+    # SHA changed since last review — only re-review if we've reviewed before
+    if pr_state.get("last_sha") and pr_state["last_sha"] != head_sha:
+        logging.info("PR #%d: new commits since last review (%s -> %s)", pr_number, pr_state["last_sha"][:7], head_sha[:7])
+        return -1  # sentinel: triggered by new commits, no comment to react to
+
+    # Never reviewed — look for a /review-action comment to start
+    since = pr_state.get("last_comment_check")
+    comments = gh.get_pr_comments(pr_number, since=since)
+
+    state.setdefault(pr_key, {})["last_comment_check"] = datetime.now(timezone.utc).isoformat()
+
+    for comment in comments:
+        body = comment.get("body", "").strip()
+        if body.startswith(TRIGGER_COMMAND):
+            logging.info("PR #%d: /review-action comment found, triggering first review", pr_number)
+            return comment["id"]
+
+    return None
+
+def review_pr(gh, pr, state, config, dirs, dry_run=False, force=False):
     pr_number = pr["number"]
     head_sha = pr["head"]["sha"]
     pr_key = str(pr_number)
 
-    # TEMPORARY: Only process PRs from mtwebster while testing
-    pr_author = pr["user"]["login"]
-    if pr_author != "mtwebster":
-        logging.debug("PR #%d by %s, skipping (testing filter)", pr_number, pr_author)
-        return False
+    # TEMPORARY: Only process PRs from mtwebster while testing (skip in --review mode)
+    if not force:
+        pr_author = pr["user"]["login"]
+        if pr_author != "mtwebster":
+            logging.debug("PR #%d by %s, skipping (testing filter)", pr_number, pr_author)
+            return False
+        trigger_comment_id = check_trigger(gh, pr, state)
+        if trigger_comment_id is None:
+            return False
 
-    if state.get(pr_key, {}).get("last_sha") == head_sha:
-        logging.debug("PR #%d unchanged (%s), skipping", pr_number, head_sha[:7])
-        return False
+        if trigger_comment_id > 0:
+            try:
+                gh.add_reaction(trigger_comment_id, "eyes")
+            except Exception:
+                logging.warning("Failed to add reaction to comment %d", trigger_comment_id)
 
     logging.info("Reviewing PR #%d (%s): %s", pr_number, head_sha[:7], pr["title"])
 
@@ -257,7 +330,8 @@ def review_pr(gh, pr, state, config, dirs, dry_run=False):
 
     logging.info("PR #%d touches actions: %s", pr_number, ", ".join(sorted(uuids)))
 
-    checkout_dir = sparse_checkout(config["repo"], pr_number, uuids)
+    base_branch = pr["base"]["ref"]
+    checkout_dir = sparse_checkout(config["repo"], pr_number, base_branch, uuids)
     if not checkout_dir:
         return False
 
@@ -335,7 +409,7 @@ def main():
 
     if args.review:
         pr_data = gh._request("GET", f"/pulls/{args.review}")
-        review_pr(gh, pr_data, state, config, dirs, dry_run=args.dry_run)
+        review_pr(gh, pr_data, state, config, dirs, dry_run=args.dry_run, force=True)
         return
 
     if args.once:

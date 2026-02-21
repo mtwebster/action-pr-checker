@@ -1,0 +1,4 @@
+option('user-configdir',
+    type: 'string',
+    value: '',
+    description: 'User config directory (e.g. ~/.config). Used for systemd user service installation.')

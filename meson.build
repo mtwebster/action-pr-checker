@@ -2,6 +2,11 @@ project('action-pr-checker', version: '0.1.0')
 
 bindir = get_option('bindir')
 datadir = get_option('datadir')
+user_configdir = get_option('user-configdir')
+
+if user_configdir == ''
+    error('user-configdir must be set (e.g. -Duser-configdir=$HOME/.config)')
+endif
 
 # Install main script as executable
 install_data('src/action-pr-checker.py',
@@ -22,4 +27,4 @@ configure_file(
     input: 'data/action-pr-checker.service.in',
     output: 'action-pr-checker.service',
     configuration: conf,
-    install_dir: get_option('sysconfdir') / 'systemd' / 'user')
+    install_dir: user_configdir / 'systemd' / 'user')

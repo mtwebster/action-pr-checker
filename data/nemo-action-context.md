@@ -56,12 +56,18 @@ Nemo expands these tokens BEFORE the shell sees the command:
 - `%F` = file paths (space-separated for multi-selection)
 - `%U` = URIs
 - `%P` = parent directory path
-- `%N` = filenames (basename only)
-- `%M` = MIME type of first selected file
+- `%R` = parent directory URI
+- `%N` = filenames (display name, basename only) — also available as `%f`
+- `%p` = parent directory display name
+- `%D` = device
+- `%e` = filename without extension
+- `%X` = XID of the Nemo window
+- `%%` = literal percent sign
 
 The `Quote` field in the action definition controls how expanded values are escaped:
 - `Quote=double` — wraps each value in double quotes
 - `Quote=single` — wraps each value in single quotes
+- `Quote=backtick` — wraps each value in backticks
 - No Quote field — NO escaping applied (dangerous with `sh -c`)
 
 ### Safe vs Unsafe Patterns
@@ -117,7 +123,7 @@ Do NOT flag performance issues in `Exec` commands — those only run when the us
 
 ### Shell Safety
 
-- **Unquoted `%F`, `%P`, `%N`, `%U` inside `sh -c`/`bash -c`** — command injection risk with crafted filenames
+- **Unquoted `%F`, `%P`, `%R`, `%N`, `%f`, `%p`, `%U`, `%e` inside `sh -c`/`bash -c`** — command injection risk with crafted filenames
 - **Unquoted `$1`, `$VARIABLE` in scripts** — breaks on filenames with spaces/special characters
 - **Missing `Quote` field when using `sh -c`** — tokens expanded without escaping
 
@@ -149,11 +155,18 @@ Do NOT flag performance issues in `Exec` commands — those only run when the us
 | `Comment` | Tooltip text | Optional |
 | `Exec` | Command to run when clicked | Supports token substitution |
 | `Icon-Name` | Icon for menu item | Optional |
-| `Selection` | Selection type: `s`=single, `m`=multiple, `any`, `none` | |
+| `Selection` | Selection type: `s`=single, `m`=multiple, `any`, `none`, `notnone`=one or more, or a number for exact count | |
 | `Extensions` | File extension filter | Semicolon-separated, `any` or `dir` or `none` |
 | `Mimetypes` | MIME type filter | Semicolon-separated |
 | `Conditions` | Visibility conditions | Semicolons separate multiple; `exec ...` runs a command |
 | `Dependencies` | Required programs | Semicolon-separated; checked at load time via PATH |
-| `Quote` | Token escaping | `single`, `double`, or omit |
+| `Quote` | Token escaping | `single`, `double`, `backtick`, or omit |
 | `EscapeSpaces` | Escape spaces in tokens | `true`/`false` |
+| `DoubleEscapeQuotes` | Double-escape quote characters in token values | `true`/`false` |
 | `Terminal` | Run in terminal | `true`/`false` |
+| `UriScheme` | Only show for files with this URI scheme | e.g. `file`, `smb`, `sftp` |
+| `Separator` | Menu separator placement | Optional |
+| `Active` | Whether the action is enabled | `true`/`false`, default `true` |
+| `Stock-Id` | GTK stock icon ID (deprecated) | Use `Icon-Name` instead |
+| `Files` | Override the `Exec` working directory | Optional path |
+| `Locations` | Restrict action to specific directory paths | Semicolon-separated paths |
